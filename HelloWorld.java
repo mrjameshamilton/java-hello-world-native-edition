@@ -1,3 +1,4 @@
+import java.io.ByteArrayOutputStream;
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
 
@@ -8,10 +9,10 @@ public class HelloWorld {
     static final int MAP_PRIVATE = 0x02, MAP_ANONYMOUS = 0x20;
 
     public static void main(String[] args) throws Throwable {
-        byte[] bytes = {
-            (byte) 0xB8, 42, 0, 0, 0, // mov eax, 42
-            (byte) 0xC3,              // ret
-        };
+        byte[] bytes = new Code()
+            .mov(EAX, 42)
+            .ret()
+            .bytes();
 
         var linker = Linker.nativeLinker();
         var libc = linker.defaultLookup();
@@ -60,6 +61,48 @@ public class HelloWorld {
         }
         if (result != 0) {
             throw new RuntimeException("munmap failed");
+        }
+    }
+
+    // Instructions refer to registers by number, each with a 32-bit and a
+    // 64-bit name: for example, EAX is the low 32 bits of register 0, RAX
+    // all 64. A prefix byte selects 64 bits.
+    record Register(int id, int bits) {}
+
+    static final Register EAX = new Register(0, 32), RAX = new Register(0, 64);
+    static final Register EDX = new Register(2, 32), RSI = new Register(6, 64);
+    static final Register EDI = new Register(7, 32);
+
+    // A tiny x86-64 assembler: one method per instruction,
+    // each appending the instruction's bytes.
+    static class Code {
+        private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        void emit(int... bytes) {
+            for (int b : bytes) out.write(b);
+        }
+
+        void emitInt(int value) { // 4 bytes, least significant first
+            emit(value, value >> 8, value >> 16, value >> 24);
+        }
+
+        Code mov(Register dst, int value) { // mov r32, imm32
+            if (dst.bits() != 32) {
+                throw new UnsupportedOperationException(
+                    "mov only supports 32-bit registers");
+            }
+            emit(0xB8 + dst.id()); // opcode: mov, plus the register number
+            emitInt(value);        // the value, 4 bytes
+            return this;
+        }
+
+        Code ret() {
+            emit(0xC3); // opcode: ret
+            return this;
+        }
+
+        byte[] bytes() {
+            return out.toByteArray();
         }
     }
 }
