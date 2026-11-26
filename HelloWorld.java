@@ -2,6 +2,10 @@ import java.io.ByteArrayOutputStream;
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 import static java.lang.foreign.ValueLayout.*;
 
@@ -13,8 +17,9 @@ public class HelloWorld {
         var message = "Hello, World!\n";
         int length = message.getBytes(StandardCharsets.UTF_8).length;
         byte[] bytes = new Code()
-            .lea(RAX, 1) // the message, 1 byte after this instruction
-            .ret()       // back to Java, with the address in rax
+            .lea(RAX, "message")       // the message
+            .ret()                     // back to Java, with the address in rax
+            .label("message")
             .string(message)
             .bytes();
 
@@ -84,7 +89,15 @@ public class HelloWorld {
         // prefix: the instruction uses 64-bit registers
         static final int REX_W = 0x48;
 
+        // at: where the placeholder is; size: its length in bytes;
+        // end: where the instruction ends (rip points there)
+        record Fixup(String label, int at, int size, int end) {}
+
         private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        // label -> its offset
+        private final Map<String, Integer> labels = new HashMap<>();
+        // distances to fill in once all labels are known
+        private final List<Fixup> fixups = new ArrayList<>();
 
         void emit(int... bytes) {
             for (int b : bytes) out.write(b);
@@ -104,17 +117,25 @@ public class HelloWorld {
             return this;
         }
 
-        Code lea(Register dst, int distance) { // lea dst, [rip + distance]
+        Code lea(Register dst, String label) { // lea dst, [rip + label]
             if (dst.bits() == 64) emit(REX_W); // prefix: use all 64 bits of dst
             emit(0x8D);                         // opcode: lea
             // ModR/M: mod 00, reg = dst, rm 101 (with mod 00: rip + distance)
             emit(0b00_000_101 | dst.id() << 3);
-            emitInt(distance);                  // the distance, 4 bytes
+            int at = out.size(), size = Integer.BYTES;
+            // placeholder for the distance, filled in by bytes()
+            out.writeBytes(new byte[size]);
+            fixups.add(new Fixup(label, at, size, out.size()));
             return this;
         }
 
         Code syscall() {
             emit(0x0F, 0x05); // opcode: syscall (2 bytes)
+            return this;
+        }
+
+        Code label(String name) {
+            labels.put(name, out.size());
             return this;
         }
 
@@ -129,7 +150,15 @@ public class HelloWorld {
         }
 
         byte[] bytes() {
-            return out.toByteArray();
+            byte[] code = out.toByteArray();
+            for (var f : fixups) {
+                // rip points at the end of the instruction
+                int distance = labels.get(f.label()) - f.end();
+                for (int i = 0; i < f.size(); i++) {
+                    code[f.at() + i] = (byte) (distance >> (8 * i));
+                }
+            }
+            return code;
         }
     }
 }
