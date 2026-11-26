@@ -1,4 +1,5 @@
 import java.lang.foreign.*;
+import java.lang.invoke.MethodHandle;
 
 import static java.lang.foreign.ValueLayout.*;
 
@@ -21,23 +22,44 @@ public class HelloWorld {
         var mprotect = linker.downcallHandle(
             libc.find("mprotect").orElseThrow(),
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, JAVA_INT));
+        var munmap = linker.downcallHandle(
+            libc.find("munmap").orElseThrow(),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG));
 
-        // A new page of memory, readable and writable, holding our bytes.
-        long size = bytes.length;
-        var page = ((MemorySegment) mmap.invokeExact(MemorySegment.NULL, size,
-            PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0L))
-            .reinterpret(size);
-        page.copyFrom(MemorySegment.ofArray(bytes));
+        try (var arena = Arena.ofConfined()) {
+            // A new page of memory, readable and writable, holding our bytes.
+            // The page is unmapped when the arena is closed.
+            long size = bytes.length;
+            var page = ((MemorySegment) mmap.invokeExact(
+                MemorySegment.NULL, size,
+                PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0L))
+                .reinterpret(size, arena,
+                    segment -> unmap(munmap, segment, size));
+            page.copyFrom(MemorySegment.ofArray(bytes));
 
-        // Then readable and executable: never writable and executable at once.
-        if ((int) mprotect.invokeExact(page, size,
-                PROT_READ | PROT_EXEC) != 0) {
-            throw new RuntimeException("mprotect failed");
+            // Then readable and executable:
+            // never writable and executable at once.
+            if ((int) mprotect.invokeExact(page, size,
+                    PROT_READ | PROT_EXEC) != 0) {
+                throw new RuntimeException("mprotect failed");
+            }
+
+            var function = linker.downcallHandle(page,
+                FunctionDescriptor.of(JAVA_INT));
+            int result = (int) function.invokeExact();
+            System.out.println(result);
         }
+    }
 
-        var function = linker.downcallHandle(page,
-            FunctionDescriptor.of(JAVA_INT));
-        int result = (int) function.invokeExact();
-        System.out.println(result);
+    static void unmap(MethodHandle munmap, MemorySegment page, long size) {
+        int result;
+        try {
+            result = (int) munmap.invokeExact(page, size);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+        if (result != 0) {
+            throw new RuntimeException("munmap failed");
+        }
     }
 }
