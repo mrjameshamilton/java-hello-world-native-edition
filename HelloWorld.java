@@ -10,8 +10,9 @@ public class HelloWorld {
 
     public static void main(String[] args) throws Throwable {
         byte[] bytes = new Code()
-            .mov(EAX, 42)
-            .ret()
+            .mov(EAX, 39)              // system call 39: getpid
+            .syscall()
+            .ret()                     // back to Java, with the result in rax
             .bytes();
 
         var linker = Linker.nativeLinker();
@@ -93,6 +94,11 @@ public class HelloWorld {
             }
             emit(0xB8 + dst.id()); // opcode: mov, plus the register number
             emitInt(value);        // the value, 4 bytes
+            return this;
+        }
+
+        Code syscall() {
+            emit(0x0F, 0x05); // opcode: syscall (2 bytes)
             return this;
         }
 
