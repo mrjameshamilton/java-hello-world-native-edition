@@ -1,6 +1,7 @@
 import java.io.ByteArrayOutputStream;
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
 
 import static java.lang.foreign.ValueLayout.*;
 
@@ -9,10 +10,12 @@ public class HelloWorld {
     static final int MAP_PRIVATE = 0x02, MAP_ANONYMOUS = 0x20;
 
     public static void main(String[] args) throws Throwable {
+        var message = "Hello, World!\n";
+        int length = message.getBytes(StandardCharsets.UTF_8).length;
         byte[] bytes = new Code()
-            .mov(EAX, 39)              // system call 39: getpid
-            .syscall()
-            .ret()                     // back to Java, with the result in rax
+            .lea(RAX, 1) // the message, 1 byte after this instruction
+            .ret()       // back to Java, with the address in rax
+            .string(message)
             .bytes();
 
         var linker = Linker.nativeLinker();
@@ -47,9 +50,10 @@ public class HelloWorld {
             }
 
             var function = linker.downcallHandle(page,
-                FunctionDescriptor.of(JAVA_INT));
-            int result = (int) function.invokeExact();
-            System.out.println(result);
+                FunctionDescriptor.of(ADDRESS));
+            var address = (MemorySegment) function.invokeExact();
+            byte[] text = address.reinterpret(length).toArray(JAVA_BYTE);
+            System.out.print(new String(text, StandardCharsets.UTF_8));
         }
     }
 
@@ -77,6 +81,9 @@ public class HelloWorld {
     // A tiny x86-64 assembler: one method per instruction,
     // each appending the instruction's bytes.
     static class Code {
+        // prefix: the instruction uses 64-bit registers
+        static final int REX_W = 0x48;
+
         private final ByteArrayOutputStream out = new ByteArrayOutputStream();
 
         void emit(int... bytes) {
@@ -97,8 +104,22 @@ public class HelloWorld {
             return this;
         }
 
+        Code lea(Register dst, int distance) { // lea dst, [rip + distance]
+            if (dst.bits() == 64) emit(REX_W); // prefix: use all 64 bits of dst
+            emit(0x8D);                         // opcode: lea
+            // ModR/M: mod 00, reg = dst, rm 101 (with mod 00: rip + distance)
+            emit(0b00_000_101 | dst.id() << 3);
+            emitInt(distance);                  // the distance, 4 bytes
+            return this;
+        }
+
         Code syscall() {
             emit(0x0F, 0x05); // opcode: syscall (2 bytes)
+            return this;
+        }
+
+        Code string(String text) {
+            out.writeBytes(text.getBytes(StandardCharsets.UTF_8));
             return this;
         }
 
