@@ -17,8 +17,12 @@ public class HelloWorld {
         var message = "Hello, World!\n";
         int length = message.getBytes(StandardCharsets.UTF_8).length;
         byte[] bytes = new Code()
-            .lea(RAX, "message")       // the message
-            .ret()                     // back to Java, with the address in rax
+            .mov(EAX, 1)               // system call 1: write
+            .mov(EDI, 1)               // to stdout
+            .lea(RSI, "message")       // the message
+            .mov(EDX, length)          // its length in bytes
+            .syscall()
+            .ret()                     // back to Java
             .label("message")
             .string(message)
             .bytes();
@@ -55,10 +59,8 @@ public class HelloWorld {
             }
 
             var function = linker.downcallHandle(page,
-                FunctionDescriptor.of(ADDRESS));
-            var address = (MemorySegment) function.invokeExact();
-            byte[] text = address.reinterpret(length).toArray(JAVA_BYTE);
-            System.out.print(new String(text, StandardCharsets.UTF_8));
+                FunctionDescriptor.ofVoid());
+            function.invokeExact();
         }
     }
 
